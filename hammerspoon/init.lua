@@ -1201,6 +1201,21 @@ local commandPaletteItems = {
     handler = function() openInChrome("https://benchling.atlassian.net/jira/software/c/projects/BNCH/boards/1990") end,
   },
   {
+    text = "jira kanban",
+    subText = "Jira board BNCH 517",
+    handler = function() openInChrome("https://benchling.atlassian.net/jira/software/c/projects/BNCH/boards/517") end,
+  },
+  {
+    text = "jira dashboard",
+    subText = "Jira board BNCH 517",
+    handler = function() openInChrome("https://benchling.atlassian.net/jira/software/c/projects/BNCH/boards/517") end,
+  },
+  {
+    text = "jira opsync",
+    subText = "Jira dashboard 10786",
+    handler = function() openInChrome("https://benchling.atlassian.net/jira/dashboards/10786") end,
+  },
+  {
     text = "opssync",
     subText = "Monolith Ops Sync notebook",
     handler = function() openInChrome("https://app.datadoghq.com/notebook/13043391/monolith-ops-sync") end,
