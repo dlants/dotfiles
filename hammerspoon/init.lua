@@ -1177,8 +1177,32 @@ local commandPaletteItems = {
   },
   {
     text = "jira",
-    subText = "Jira For You",
-    handler = function() openInChrome("https://benchling.atlassian.net/jira/for-you") end,
+    subText = "Jira For You (arg: kanban | dashboard | opsync | ticket e.g. 191644 | search query)",
+    handler = function(arg)
+      local query = arg and arg:match("^%s*(.-)%s*$") or ""
+      if query == "" then
+        openInChrome("https://benchling.atlassian.net/jira/for-you")
+        return
+      end
+      local named = {
+        kanban = "https://benchling.atlassian.net/jira/software/c/projects/BNCH/boards/517",
+        dashboard = "https://benchling.atlassian.net/jira/software/c/projects/BNCH/boards/517",
+        opsync = "https://benchling.atlassian.net/jira/dashboards/10786",
+      }
+      if named[query:lower()] then
+        openInChrome(named[query:lower()])
+        return
+      end
+      if query:match("^%d+$") then
+        openInChrome("https://benchling.atlassian.net/browse/BNCH-" .. query)
+        return
+      end
+      if query:match("^%a+%-%d+$") then
+        openInChrome("https://benchling.atlassian.net/browse/" .. query:upper())
+        return
+      end
+      openInChrome("https://benchling.atlassian.net/jira/rovo-search?text=" .. plusEncode(query))
+    end,
   },
   {
     text = "aws",
@@ -1199,21 +1223,6 @@ local commandPaletteItems = {
     text = "kanban",
     subText = "Jira board BNCH 1990",
     handler = function() openInChrome("https://benchling.atlassian.net/jira/software/c/projects/BNCH/boards/1990") end,
-  },
-  {
-    text = "jira kanban",
-    subText = "Jira board BNCH 517",
-    handler = function() openInChrome("https://benchling.atlassian.net/jira/software/c/projects/BNCH/boards/517") end,
-  },
-  {
-    text = "jira dashboard",
-    subText = "Jira board BNCH 517",
-    handler = function() openInChrome("https://benchling.atlassian.net/jira/software/c/projects/BNCH/boards/517") end,
-  },
-  {
-    text = "jira opsync",
-    subText = "Jira dashboard 10786",
-    handler = function() openInChrome("https://benchling.atlassian.net/jira/dashboards/10786") end,
   },
   {
     text = "opssync",
