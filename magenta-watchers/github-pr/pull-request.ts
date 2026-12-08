@@ -325,6 +325,25 @@ function checkLine(check: PullRequestCheck): string {
   return `- ${check.name}: ${check.status}${url}`;
 }
 
+const MAX_CODE_BLOCK_LINES = 5;
+/** Bots (e.g. suggestion/diff blocks) can paste enormous fenced blocks; keep
+ * only the head of each so the blob stays readable. */
+function trimCodeBlocks(body: string): string {
+  return body.replace(
+    /^([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*$/gm,
+    (block, indent: string, fence: string, info: string, content: string) => {
+      const lines = content.split("\n");
+      if (lines.length <= MAX_CODE_BLOCK_LINES) return block;
+      const omitted = lines.length - MAX_CODE_BLOCK_LINES;
+      return [
+        `${indent}${fence}${info}`,
+        ...lines.slice(0, MAX_CODE_BLOCK_LINES),
+        `${indent}... (${omitted} more lines)`,
+        `${indent}${fence}`,
+      ].join("\n");
+    },
+  );
+}
 function commentText(comment: PullRequestComment): string {
   const where =
     comment.kind === "review_comment" && comment.path
@@ -335,7 +354,7 @@ function commentText(comment: PullRequestComment): string {
       ? ` (${comment.reviewState})`
       : "";
   const kind = comment.kind.replace("_", " ");
-  return `### ${kind} by ${comment.author}${where}${review} (updated ${comment.updatedAt})\n${comment.url}\n\n${comment.body}`;
+  return `### ${kind} by ${comment.author}${where}${review} (updated ${comment.updatedAt})\n${comment.url}\n\n${trimCodeBlocks(comment.body)}`;
 }
 
 function checkCounts(checks: PullRequestCheck[]): string {
@@ -372,15 +391,29 @@ const STATE_ICONS: Record<PullRequestSnapshot["state"], string> = {
   closed: "🔴",
 };
 
+const CHECK_ICONS: Record<CheckStatus, string> = {
+  failure: "❌",
+  pending: "⏳",
+  success: "✅",
+  neutral: "⚪",
+  skipped: "⏭️",
+};
+// Failures first so they catch the eye; neutral/skipped are noise.
+const CHECK_BADGE_ORDER: CheckStatus[] = ["failure", "pending", "success"];
+
 export function summarize({ pr }: PollState): {
   summary: string;
   details?: string;
 } {
-  const checks = pr.checks.length ? `, checks: ${checkCounts(pr.checks)}` : "";
-  const comments = pr.comments.length
-    ? `, ${pr.comments.length} comment${pr.comments.length === 1 ? "" : "s"}`
-    : "";
-  const summary = `${STATE_ICONS[pr.state]} ${pr.state}${pr.draft ? " (draft)" : ""} ${pr.ref.owner}/${pr.ref.repo}#${pr.ref.number}: ${pr.title}${checks}${comments}`;
+  const badges = [
+    STATE_ICONS[pr.state] + (pr.draft ? "📝" : ""),
+    ...CHECK_BADGE_ORDER.flatMap((status) => {
+      const n = pr.checks.filter((c) => c.status === status).length;
+      return n ? [`${CHECK_ICONS[status]}${n}`] : [];
+    }),
+    ...(pr.comments.length ? [`💬${pr.comments.length}`] : []),
+  ];
+  const summary = `${badges.join(" ")} ${pr.title}`;
   if (!pr.checks.length) return { summary };
   return { summary, details: pr.checks.map(checkLine).join("\n") };
 }
