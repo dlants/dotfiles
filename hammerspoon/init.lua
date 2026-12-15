@@ -672,6 +672,38 @@ local function startCaffeinate(arg)
   hs.alert.show("caffeinate until " .. untilStr)
 end
 
+-- macOS has no Focus API, so this drives two user-created Shortcuts:
+-- "Focus On" (Set Focus: Do Not Disturb On) and "Focus Off".
+local FOCUS_DEFAULT_SECONDS = 60 * 60
+local focusTimer = nil
+
+local function runShortcut(name)
+  hs.task.new("/usr/bin/shortcuts", function(code)
+    if code ~= 0 then hs.alert.show("shortcut \"" .. name .. "\" failed — does it exist?") end
+  end, { "run", name }):start()
+end
+
+local function stopFocus()
+  runShortcut("Focus Off")
+  if focusTimer then focusTimer:stop(); focusTimer = nil end
+  hs.alert.show("unfocused")
+end
+
+local function startFocus(arg)
+  arg = arg and arg:match("^%s*(.-)%s*$") or ""
+  if arg == "off" then stopFocus() return end
+  local seconds = FOCUS_DEFAULT_SECONDS
+  if arg ~= "" then
+    seconds = parseDuration(arg)
+    if not seconds then hs.alert.show("bad duration: " .. arg) return end
+  end
+  runShortcut("Focus On")
+  if focusTimer then focusTimer:stop() end
+  focusTimer = hs.timer.doAfter(seconds, stopFocus)
+  local untilStr = os.date("%a %H:%M", os.time() + math.floor(seconds))
+  hs.alert.show("focusing till " .. untilStr)
+end
+
 -- Command palette
 local function handleApp(name)
   local app = hs.application.find(name)
@@ -1098,6 +1130,16 @@ local commandPaletteItems = {
     subText = "Stop keeping display/system awake",
     aliases = { "decaf" },
     handler = stopCaffeinate,
+  },
+  {
+    text = "focus",
+    subText = "Do Not Disturb (arg: duration e.g. 2h, 1d, 1d2h, off; default 1h)",
+    handler = startFocus,
+  },
+  {
+    text = "unfocus",
+    subText = "Lift Do Not Disturb",
+    handler = stopFocus,
   },
   {
     text = "musicmode",
