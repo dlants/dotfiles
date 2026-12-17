@@ -3,7 +3,7 @@
 # skill list lives in exactly one place.
 { lib, dotfilesDir, platform, includeSearch ? true, gleanSkillsDir ? "$HOME/src/glean/skills/glean-review" }:
 let
-  skills = [ "browser" "fetch" "review" "magenta-archive" "wait-pr" ]
+  skills = [ "browser" "fetch" "review" "magenta-archive" "wait-pr" "intents" ]
     ++ lib.optional includeSearch "search";
   # Skills that live in their own project repo; symlinked from there so the
   # skill ships with the code it documents.
