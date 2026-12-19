@@ -7,6 +7,8 @@ import {
   buildReviewPrompt,
   discoverApplicableInstructions,
   getChangedPaths,
+  startRef,
+  stopRef,
   globsMatch,
   globToRegExp,
   parseFrontmatter,
@@ -59,7 +61,7 @@ describe("buildReviewPrompt", () => {
   it("embeds the instruction body and the diff command", () => {
     const prompt = buildReviewPrompt(
       { name: ".github/instructions/ts.instructions.md", body: "Be careful." },
-      { start: "main", stop: "feature", repo: "/repo" },
+      { start: startRef("main"), stop: stopRef("feature"), repo: "/repo" },
     );
     expect(prompt).toContain("git diff main..feature");
     expect(prompt).toContain("ts.instructions.md");
@@ -115,7 +117,7 @@ describe("discovery + runReview (temp git repo)", () => {
   });
   it("detects untracked changes and selects matching instructions", async () => {
     write("src/a.ts", "export const x = 1;\n");
-    const changed = await getChangedPaths(repo, "HEAD");
+    const changed = await getChangedPaths(repo, startRef("HEAD"));
     expect(changed).toContain("src/a.ts");
 
     const instructions = discoverApplicableInstructions(repo, changed);
@@ -136,7 +138,7 @@ describe("discovery + runReview (temp git repo)", () => {
     };
 
     const results = await runReview({
-      params: { start: "HEAD", repo },
+      params: { start: startRef("HEAD"), repo },
       thread: thread as never,
       log: (m: string) => logs.push(m),
     });
@@ -152,7 +154,7 @@ describe("discovery + runReview (temp git repo)", () => {
   it("returns early when nothing changed", async () => {
     const logs: string[] = [];
     const results = await runReview({
-      params: { start: "HEAD", repo },
+      params: { start: startRef("HEAD"), repo },
       thread: (async () => {
         throw new Error("should not spawn");
       }) as never,

@@ -102,6 +102,7 @@ The `intent:def:<id>` line is the definition, and its text runs to `intent:def-e
 ./scripts/intents.ts lint                        # check markers; exits 1 on errors
 ./scripts/intents.ts diff                        # intents and scopes changed vs merge-base with main
 ./scripts/intents.ts diff --base HEAD --json     # vs HEAD, machine-readable
+./scripts/intents.ts diff --base HEAD --id <id>  # one intent, with the diff hunks touching it
 ```
 
 ## Review

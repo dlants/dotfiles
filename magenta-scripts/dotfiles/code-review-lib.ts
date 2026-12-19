@@ -1,13 +1,22 @@
 import { $ } from "zx";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import os from "node:os";
 
 export type { LogFn, ThreadFn } from "./magenta-sdk/index.ts";
 import type { LogFn, ThreadFn } from "./magenta-sdk/index.ts";
 
+/** Git revision the review diffs from (the "before" side). */
+export type StartRef = string & { readonly __brand: "StartRef" };
+/** Git revision the review diffs to (the "after" side). Absent means the working tree. */
+export type StopRef = string & { readonly __brand: "StopRef" };
+export const startRef = (rev: string) => rev as StartRef;
+export const stopRef = (rev: string) => rev as StopRef;
+
 export type CodeReviewParams = {
-  start: string;
-  stop?: string;
+  start: StartRef;
+  /** Omit to review up to the working tree, including uncommitted and untracked files. */
+  stop?: StopRef;
   /**
    * Absolute path to the git repository to review. Required: the forked script
    * process's cwd is magenta's own install directory, not the project you have
@@ -86,8 +95,8 @@ async function git(repo: string, ...args: string[]): Promise<string> {
  */
 export async function getChangedPaths(
   repo: string,
-  start: string,
-  stop?: string,
+  start: StartRef,
+  stop?: StopRef,
 ): Promise<string[]> {
   const paths = new Set<string>();
   const add = (output: string) => {
@@ -265,6 +274,110 @@ export function buildReviewPrompt(
   ].join("\n");
 }
 
+// INTENTS_CLI overrides the installed skill path (tests point it at the in-repo script).
+function intentsCli(): string {
+  return (
+    process.env.INTENTS_CLI ??
+    path.join(os.homedir(), ".claude/skills/intents/scripts/intents.ts")
+  );
+}
+
+type IntentRange = { start: number; end: number };
+type IntentChanges = IntentRange[] | "new";
+export type IntentReport = {
+  id: string;
+  isNew: boolean;
+  def?: { file: string; range: IntentRange };
+  defChanged: boolean;
+  defChanges: IntentChanges;
+  scopeChanged: boolean;
+  scopes: { file: string; range?: IntentRange; changes: IntentChanges }[];
+};
+type IntentsDiff = {
+  intents: IntentReport[];
+  removed: string[];
+  lintErrors: { file: string; line: number; message: string }[];
+};
+
+function formatChanges(changes: IntentChanges): string {
+  if (changes === "new") return "new file";
+  if (changes.length === 0) return "unchanged";
+  return changes
+    .map((r) => (r.start === r.end ? `${r.start}` : `${r.start}-${r.end}`))
+    .join(", ");
+}
+
+function intentsRangeArgs(start: StartRef, stop: StopRef | undefined): string[] {
+  return stop ? ["--base", start, "--head", stop] : ["--base", start];
+}
+
+function intentFinding(
+  intent: IntentReport,
+  repo: string,
+  start: StartRef,
+  stop: StopRef | undefined,
+): Finding {
+  const what = [
+    intent.isNew && "new",
+    intent.defChanged && `definition changed [${formatChanges(intent.defChanges)}]`,
+    intent.scopeChanged && "scope changed",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return {
+    file: intent.def?.file ?? "(missing definition)",
+    line: intent.def?.range.start,
+    comment:
+      `intent ${intent.id} (${what}). See its definition, scopes, and the diff hunks touching them with ` +
+      `\`${[intentsCli(), "diff", repo, ...intentsRangeArgs(start, stop), "--id", intent.id].join(" ")}\`. ` +
+      "Verify the scoped code satisfies the current intent text, that all code relevant to the intent " +
+      "(and nothing else) is inside its scope markers, and that any definition change was requested by the plan " +
+      "rather than rewritten to match the code. Fix any mismatch; if none, no change is needed.",
+  };
+}
+
+/**
+ * Run the intents CLI over start..stop and turn each changed intent, lint
+ * error, and removed intent into a finding for the address-review thread.
+ */
+export async function runIntentReview({
+  repo,
+  start,
+  stop,
+  log,
+}: {
+  repo: string;
+  start: StartRef;
+  stop: StopRef | undefined;
+  log: LogFn;
+}): Promise<{ instruction: string; findings: Finding[] }[]> {
+  const cli = intentsCli();
+  if (!existsSync(cli)) {
+    log(`Intents CLI not found at ${cli}; skipping intent review.`);
+    return [];
+  }
+  const out = await $`${cli} diff ${repo} ${intentsRangeArgs(start, stop)} --json`;
+  const report = JSON.parse(out.stdout) as IntentsDiff;
+
+  const changed = report.intents.filter((i) => i.defChanged || i.scopeChanged);
+  const findings: Finding[] = [
+    ...changed.map((i) => intentFinding(i, repo, start, stop)),
+    ...report.lintErrors.map((e) => ({
+      file: e.file,
+      line: e.line,
+      severity: "blocker",
+      comment: `intents lint: ${e.message}`,
+    })),
+    ...report.removed.map((id) => ({
+      file: "(repo)",
+      severity: "warning",
+      comment: `intent ${id} was removed in this stage; confirm this was intended by the plan.`,
+    })),
+  ];
+  log(`Intents: ${changed.length} changed, ${report.removed.length} removed, ${report.lintErrors.length} lint error(s).`);
+  return findings.length ? [{ instruction: "intents", findings }] : [];
+}
+
 /**
  * Orchestrate a code review: discover the applicable instruction files, spawn
  * one review thread per file (in parallel), and aggregate their findings.
@@ -287,13 +400,17 @@ export async function runReview({
     return [];
   }
   log(`Reviewing ${changed.length} changed file(s).`);
-
+  const intentResults = await runIntentReview({
+    repo,
+    start: params.start,
+    stop: params.stop,
+    log,
+  });
   const instructions = discoverApplicableInstructions(repo, changed);
   if (instructions.length === 0) {
     log("No applicable instruction files for the changeset.");
-    return [];
-  }
-  log(
+    return intentResults;
+  }  log(
     `Spawning ${instructions.length} review thread(s): ${instructions
       .map((i) => i.name)
       .join(", ")}`,
@@ -311,7 +428,7 @@ export async function runReview({
     }),
   );
 
-  const total = results.reduce((n, r) => n + r.findings.length, 0);
+  const all = [...results, ...intentResults];
+  const total = all.reduce((n, r) => n + r.findings.length, 0);
   log(`Code review complete: ${total} finding(s) across all guidelines.`);
-  return results;
-}
+  return all;}

@@ -9,6 +9,7 @@ import path from "node:path";
 import {
   type Finding,
   getChangedPaths,
+  startRef,
   type LogFn,
   runReview,
   type ThreadFn,
@@ -432,7 +433,7 @@ export async function runImplementPlan({
       throw new Error("Invalid navigator result");
     }
     const stage: Stage = { title: next.title, summary: next.summary ?? "" };
-    const baseRef = await currentHead(repo);
+    const baseRef = startRef(await currentHead(repo));
     log(`Stage ${n}: ${stage.title}`);
 
     if (

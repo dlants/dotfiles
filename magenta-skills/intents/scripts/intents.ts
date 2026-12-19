@@ -19,13 +19,15 @@ const HELP = `intents.ts - lint intent markers and diff them against a base revi
 
 usage:
   intents.ts help
-  intents.ts lint [dir] [--json]
-  intents.ts diff [dir] [--base <rev>] [--json]
+  intents.ts lint [dir] [--head <rev>] [--json]
+  intents.ts diff [dir] [--base <rev>] [--head <rev>] [--id <id>] [--json]
 
 dir     a git repo or any directory inside one (default: cwd). The whole repo is scanned
         (tracked and untracked, non-ignored files). Markers inside \`\`\` fences in markdown
         files are ignored, so docs can show examples.
 --json  machine-readable output.
+--head <rev>  read markers and diff against this revision instead of the working tree
+              (then uncommitted and untracked files are ignored).
 
 lint
   Prints "file:line: message" per error. Exits 1 if there are any errors, else 0. Checks:
@@ -36,15 +38,18 @@ lint
   - No definition inside another intent's scope (its own scope is allowed).
 
 diff
-  Compares the working tree (including uncommitted and untracked files) against --base.
+  Compares --head (default: the working tree, including uncommitted and untracked files)
+  against --base.
   --base <rev>  default: merge-base of HEAD with origin/main, main, origin/master or master.
   Lists every intent, changed intents first:
   - its definition location, and the changed lines within it
   - each scope (line range or whole file), and the changed lines within it
   - tags: new (not defined at base), definition changed, scope changed, unchanged
   Also lists intents defined at base but no longer defined, and lint errors at the top.
-  Changed lines are working-tree line numbers. A pure deletion counts as a change at the
-  line before it. Untracked files count as entirely new.`;
+  Changed lines are line numbers in --head. A pure deletion counts as a change at the
+  line before it. Untracked files count as entirely new.
+  --id <id>  report only this intent. Text output then also prints the diff hunks that
+             touch its definition and each scope (whole new files are printed in full).`;
 
 function usage(): never {
   console.error(HELP);
@@ -105,16 +110,21 @@ function scanWorktree(root: string): Marker[] {
   const out = git(root, ["grep", "--untracked", "-n", "-I", "-E", GREP_PATTERN], [0, 1]);
   return parseGrep(out, (f) => f, (f) => readFileSync(path.join(root, f), "utf8"));
 }
-
-function defIdsAt(root: string, rev: string): Set<string> {
-  const out = git(root, ["grep", "-n", "-I", "-E", "intent:def:", rev], [0, 1]);
+function scanRev(root: string, rev: string, pattern = GREP_PATTERN): Marker[] {
+  const out = git(root, ["grep", "-n", "-I", "-E", pattern, rev], [0, 1]);
   const prefix = `${rev}:`;
-  const markers = parseGrep(
+  return parseGrep(
     out,
     (f) => (f.startsWith(prefix) ? f.slice(prefix.length) : f),
     (f) => git(root, ["show", `${rev}:${f}`]),
   );
-  return new Set(markers.filter((m) => m.kind === "def").map((m) => m.id));
+}
+// `head` undefined means the working tree (including uncommitted and untracked files).
+function scan(root: string, head: string | undefined): Marker[] {
+  return head ? scanRev(root, head) : scanWorktree(root);
+}
+function defIdsAt(root: string, rev: string): Set<string> {
+  return new Set(scanRev(root, rev, "intent:def:").filter((m) => m.kind === "def").map((m) => m.id));
 }
 
 function build(markers: Marker[]): { intents: Map<string, Intent>; errors: LintError[] } {
@@ -228,9 +238,16 @@ function defaultBase(root: string): string {
 
 // Changed lines per file, in working-tree line numbers. A pure deletion is recorded as the
 // line it follows (clamped to 1), so it counts as a change to the range around it.
-function changedLines(root: string, base: string): { changed: Map<string, number[]>; added: Set<string> } {
+function revRange(base: string, head: string | undefined): string[] {
+  return head ? [base, head] : [base];
+}
+function changedLines(
+  root: string,
+  base: string,
+  head: string | undefined,
+): { changed: Map<string, number[]>; added: Set<string> } {
   const changed = new Map<string, number[]>();
-  const diff = git(root, ["diff", "-U0", "--no-color", "--no-ext-diff", base, "--"]);
+  const diff = git(root, ["diff", "-U0", "--no-color", "--no-ext-diff", ...revRange(base, head), "--"]);
   let file: string | undefined;
   for (const line of diff.split("\n")) {
     if (line.startsWith("+++ ")) {
@@ -246,6 +263,7 @@ function changedLines(root: string, base: string): { changed: Map<string, number
     else for (let i = start; i < start + count; i++) lines.push(i);
     changed.set(file, lines);
   }
+  if (head) return { changed, added: new Set() };
   const untracked = git(root, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter(Boolean);
   return { changed, added: new Set(untracked) };
 }
@@ -261,6 +279,40 @@ function toRanges(lines: number[]): Range[] {
   return ranges;
 }
 
+// Diff hunks (with context) whose working-tree side overlaps `range` (or any hunk if no range).
+function hunksWithin(
+  root: string,
+  base: string,
+  head: string | undefined,
+  file: string,
+  range: Range | undefined,
+  isNew: boolean,
+): string {
+  if (isNew) {
+    const lines = readFileSync(path.join(root, file), "utf8").split("\n");
+    const [start, end] = range ? [range.start, range.end] : [1, lines.length];
+    return lines.slice(start - 1, end).map((l) => `+${l}`).join("\n");
+  }
+  const diff = git(root, ["diff", "--no-color", "--no-ext-diff", ...revRange(base, head), "--", file]);
+  const hunks: string[] = [];
+  let current: string[] | undefined;
+  let keep = false;
+  const flush = () => {
+    if (current && keep) hunks.push(current.join("\n"));
+  };
+  for (const line of diff.split("\n")) {
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (h) {
+      flush();
+      const start = Number(h[1]);
+      const end = start + Math.max((h[2] === undefined ? 1 : Number(h[2])) - 1, 0);
+      keep = !range || (start <= range.end && end >= range.start);
+      current = [line];
+    } else if (current) current.push(line);
+  }
+  flush();
+  return hunks.join("\n");
+}
 function fmtRange(r: Range): string {
   return r.start === r.end ? `${r.start}` : `${r.start}-${r.end}`;
 }
@@ -275,12 +327,13 @@ function changesWithin(
   return toRanges(lines);
 }
 
-function diff(root: string, base: string, json: boolean) {
-  const { intents, errors } = build(scanWorktree(root));
-  const changes = changedLines(root, base);
+function diff(root: string, base: string, head: string | undefined, json: boolean, onlyId?: string) {
+  const { intents, errors } = build(scan(root, head));
+  const changes = changedLines(root, base, head);
   const baseIds = defIdsAt(root, base);
 
   const report = [...intents.values()]
+    .filter((intent) => !onlyId || intent.id === onlyId)
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((intent) => {
       const defChanges = intent.def ? changesWithin(changes, intent.def.file, intent.def.range) : [];
@@ -296,14 +349,18 @@ function diff(root: string, base: string, json: boolean) {
         scopes,
       };
     });
-  const removed = [...baseIds].filter((id) => !intents.has(id)).sort();
+  const removed = [...baseIds].filter((id) => !intents.has(id) && (!onlyId || id === onlyId)).sort();
+  if (onlyId && report.length === 0 && removed.length === 0) {
+    console.error(`no intent with id ${onlyId}`);
+    process.exit(1);
+  }
 
   if (json) {
-    console.log(JSON.stringify({ root, base, intents: report, removed, lintErrors: errors }, null, 2));
+    console.log(JSON.stringify({ root, base, head: head ?? null, intents: report, removed, lintErrors: errors }, null, 2));
     return;
   }
 
-  console.log(`base: ${base}`);
+  console.log(`base: ${base}  head: ${head ?? "(working tree)"}`);
   for (const e of errors) console.log(`lint: ${e.file}:${e.line}: ${e.message}`);
   const fmtChanges = (c: Range[] | "new") => (c === "new" ? "new file" : c.map(fmtRange).join(", "));
   const ordered = [...report.filter((r) => r.defChanged || r.scopeChanged), ...report.filter((r) => !r.defChanged && !r.scopeChanged)];
@@ -319,6 +376,18 @@ function diff(root: string, base: string, json: boolean) {
       const changed = s.changes === "new" || s.changes.length > 0;
       console.log(`  scope: ${where}${changed ? `  changed: ${fmtChanges(s.changes)}` : ""}`);
     }
+    if (onlyId) {
+      const sections = [
+        ...(r.def && r.defChanged ? [{ label: `definition ${r.def.file}:${fmtRange(r.def.range)}`, file: r.def.file, range: r.def.range as Range | undefined, isNew: r.defChanges === "new" }] : []),
+        ...r.scopes
+          .filter((s) => s.changes === "new" || s.changes.length > 0)
+          .map((s) => ({ label: `scope ${s.range ? `${s.file}:${fmtRange(s.range)}` : `${s.file} (whole file)`}`, file: s.file, range: s.range, isNew: s.changes === "new" })),
+      ];
+      for (const sec of sections) {
+        console.log(`\n--- ${sec.label} ---`);
+        console.log(hunksWithin(root, base, head, sec.file, sec.range, sec.isNew));
+      }
+    }
   }
   if (removed.length) console.log(`\nremoved since base: ${removed.join(", ")}`);
 }
@@ -332,23 +401,27 @@ function main() {
   }
   let dir = process.cwd();
   let base: string | undefined;
+  let head: string | undefined;
   let json = false;
+  let id: string | undefined;
   while (args.length) {
     const a = args.shift()!;
     if (a === "--base") base = args.shift() ?? usage();
+    else if (a === "--head") head = args.shift() ?? usage();
     else if (a === "--json") json = true;
+    else if (a === "--id") id = args.shift() ?? usage();
     else if (a.startsWith("-")) usage();
     else dir = path.resolve(a);
   }
   const root = repoRoot(dir);
 
   if (cmd === "lint") {
-    const { errors } = build(scanWorktree(root));
+    const { errors } = build(scan(root, head));
     if (json) console.log(JSON.stringify(errors, null, 2));
     else for (const e of errors) console.log(`${e.file}:${e.line}: ${e.message}`);
     process.exit(errors.length ? 1 : 0);
   } else if (cmd === "diff") {
-    diff(root, base ?? defaultBase(root), json);
+    diff(root, base ?? defaultBase(root), head, json, id);
   } else usage();
 }
 
