@@ -34,6 +34,8 @@ export type ImplementPlanParams = {
 };
 
 export type Stage = {
+  /** The stage's identifier as written in the plan (e.g. "2B"), if any. */
+  id?: string;
   title: string;
   summary: string;
 };
@@ -75,7 +77,7 @@ export const IMPLEMENT_PLAN_PARAM_SCHEMA = {
 } as const;
 
 export type NavigatorResult =
-  | { action: "implement"; title: string; summary: string }
+  | { action: "implement"; id?: string; title: string; summary: string }
   | { action: "done" };
 
 // Anthropic rejects oneOf/anyOf/allOf at the top level of a tool input schema,
@@ -84,6 +86,11 @@ export const NAVIGATOR_YIELD_SCHEMA = {
   type: "object",
   properties: {
     action: { enum: ["implement", "done"] },
+    id: {
+      type: "string",
+      description:
+        'When action is "implement": the stage\'s number/identifier exactly as written in the plan (e.g. "3", "2B"), if the plan numbers its stages.',
+    },
     title: {
       type: "string",
       description: 'Required when action is "implement": the stage title.',
@@ -232,6 +239,12 @@ export async function prepareImplementation({
   return { repo: target, planAbs: newPlanAbs };
 }
 
+export function stageLabel(stage: Stage): string {
+  return stage.id
+    ? `plan stage ${stage.id} "${stage.title}"`
+    : `"${stage.title}"`;
+}
+
 export function defaultBranchName(planPath: string): string {
   const base = path
     .basename(planPath)
@@ -249,7 +262,7 @@ export function buildNavigatorPrompt(
   completed: Stage[],
 ): string {
   const done = completed.length
-    ? completed.map((s, i) => `${i + 1}. ${s.title}`).join("\n")
+    ? completed.map((s) => `- ${stageLabel(s)}`).join("\n")
     : "(none yet)";
   return [
     "You are navigating the implementation of a plan. Decide what single stage",
@@ -268,8 +281,9 @@ export function buildNavigatorPrompt(
     "--- END PLAN ---",
     "",
     "Do not implement anything or edit files. When done, yield_to_parent with",
-    '{ action: "implement", title, summary } for the next independently committable',
-    'stage, or { action: "done" } if nothing remains.',
+    '{ action: "implement", id, title, summary } for the next independently committable',
+    'stage, or { action: "done" } if nothing remains. `id` is the stage\'s',
+    'number/identifier as written in the plan (e.g. "2B"); omit it if the plan has none.',
   ].join("\n");
 }
 
@@ -284,7 +298,7 @@ export function buildImplementStagePrompt(
     `Plan file: ${planPath}`,
     "Read the full plan before starting so you understand the surrounding context.",
     "",
-    `## Stage ${index}: ${stage.title}`,
+    `## Stage ${stage.id ?? index}: ${stage.title}`,
     stage.summary,
     "",
     "Instructions:",
@@ -300,44 +314,34 @@ export function buildImplementStagePrompt(
     `  (${planPath}): mark this stage's status, check off completed items, and`,
     "  record decisions/deviations so the plan stays an accurate reflection of the work.",
     "- Only once all tests, typechecks, and lints pass, commit your changes with",
-    `  a descriptive message (e.g. \"Stage ${index}: ${stage.title}\").`,
+    `  a descriptive message (e.g. \"Stage ${stage.id ?? index}: ${stage.title}\").`,
     "",
     STAGE_YIELD_INSTRUCTIONS,
   ].join("\n");
 }
 
-export function formatFindings(
-  results: { instruction: string; findings: Finding[] }[],
-): string {
-  const lines: string[] = [];
-  for (const { instruction, findings } of results) {
-    if (findings.length === 0) continue;
-    lines.push(`### ${instruction}`);
-    for (const f of findings) {
-      const loc = f.line !== undefined ? `${f.file}:${f.line}` : f.file;
-      const sev = f.severity ? `[${f.severity}] ` : "";
-      lines.push(`- ${sev}${loc} — ${f.comment}`);
-    }
-    lines.push("");
-  }
-  return lines.join("\n").trim();
+export function formatFinding(instruction: string, f: Finding): string {
+  const loc = f.line !== undefined ? `${f.file}:${f.line}` : f.file;
+  const sev = f.severity ? `[${f.severity}] ` : "";
+  return `(${instruction}) ${sev}${loc} — ${f.comment}`;
 }
 
 export function buildAddressReviewPrompt(
-  results: { instruction: string; findings: Finding[] }[],
+  instruction: string,
+  finding: Finding,
   stage: Stage,
   index: number,
   planPath: string,
 ): string {
   return [
-    `Code review of your changes for stage ${index} ("${stage.title}")`,
-    "produced the following findings. Address each actionable item.",
+    `Code review of your changes for stage ${stage.id ?? index} ("${stage.title}")`,
+    "produced the following finding. Address it if it is actionable.",
     "",
-    formatFindings(results),
+    formatFinding(instruction, finding),
     "",
     "Instructions:",
     "- Work autonomously and unsupervised: do not ask for confirmation.",
-    "- Make the code changes needed to resolve these findings.",
+    "- Make the code changes needed to resolve this finding.",
     `- Document any resulting changes or decisions in the plan file (${planPath}).`,
     "- Before you are done, make sure the ENTIRE project is green: ALL tests,",
     "  typechecks, and lints must pass. Run the project's full test, typecheck,",
@@ -392,10 +396,16 @@ export async function runImplementPlan({
 
   async function implementUntilComplete(
     prompt: string,
-    stageNumber: number,
+    tag: string,
+    what: string,
   ): Promise<boolean> {
     let continuation = "";
-    while (true) {
+    for (let attempt = 1; ; attempt++) {
+      log(
+        attempt === 1
+          ? `${tag}: starting ${what} thread.`
+          : `${tag}: re-running ${what} thread (attempt ${attempt}) to continue unfinished work.`,
+      );
       const result = await thread<StageResult>(
         prompt + continuation,
         STAGE_DONE_YIELD_SCHEMA,
@@ -407,14 +417,14 @@ export async function runImplementPlan({
       );
       switch (result.status) {
         case "complete":
-          log(`Stage ${stageNumber}: complete.`);
+          log(`${tag}: ${what} thread reported complete.`);
           return true;
         case "incomplete-proceed":
-          log(`Stage ${stageNumber}: incomplete; continuing.`);
+          log(`${tag}: ${what} thread left work incomplete; will re-run.`);
           continuation = `\n\nA previous implementation thread left this stage incomplete. Continue from the existing work; its progress and next steps are recorded in the plan file (${planLabel}).`;
           break;
         case "incomplete-blocked":
-          log(`Stage ${stageNumber}: blocked. See ${planLabel} for details.`);
+          log(`${tag}: ${what} thread blocked; stopping. See ${planLabel} for details.`);
           return false;
         default:
           throw new Error("Invalid stage implementation result");
@@ -422,34 +432,47 @@ export async function runImplementPlan({
     }
   }
 
+  // `n` counts navigate → implement → review rounds in this run; it is not the
+  // plan's own stage numbering, which the navigator reports as `stage.id`.
   for (let n = 1; ; n++) {
+    const tag = `Round ${n}`;
+    log(`${tag}: asking navigator for the next stage.`);
     const next = await thread<NavigatorResult>(
       buildNavigatorPrompt(planLabel, readFileSync(planAbs, "utf8"), completed),
       NAVIGATOR_YIELD_SCHEMA,
       { cwd: repo },
     );
-    if (next.action === "done") break;
+    if (next.action === "done") {
+      log(`${tag}: navigator reports the plan is fully implemented.`);
+      break;
+    }
     if (next.action !== "implement" || !next.title) {
       throw new Error("Invalid navigator result");
     }
-    const stage: Stage = { title: next.title, summary: next.summary ?? "" };
+    const stage: Stage = {
+      id: next.id,
+      title: next.title,
+      summary: next.summary ?? "",
+    };
     const baseRef = startRef(await currentHead(repo));
-    log(`Stage ${n}: ${stage.title}`);
+    log(`${tag}: navigator chose ${stageLabel(stage)}.`);
 
     if (
       !(await implementUntilComplete(
         buildImplementStagePrompt(stage, n, planLabel),
-        n,
+        tag,
+        "implementation",
       ))
     ) return { branch, stages: completed };
 
     const changed = await getChangedPaths(repo, baseRef);
     if (changed.length === 0) {
-      log(`Stage ${n}: no changes detected; skipping review.`);
+      log(`${tag}: no changes detected; skipping review.`);
       completed.push(stage);
       continue;
     }
 
+    log(`${tag}: running code review of this stage's changes.`);
     const results = await runReview({
       params: { start: baseRef, repo },
       thread,
@@ -457,19 +480,26 @@ export async function runImplementPlan({
     });
     const findingCount = results.reduce((c, r) => c + r.findings.length, 0);
     if (findingCount === 0) {
-      log(`Stage ${n}: review clean.`);
+      log(`${tag}: review clean.`);
       completed.push(stage);
       continue;
     }
 
-    log(`Stage ${n}: review found ${findingCount} finding(s); addressing.`);
-    if (
-      !(await implementUntilComplete(
-        buildAddressReviewPrompt(results, stage, n, planLabel),
-        n,
-      ))
-    ) return { branch, stages: completed };
-    log(`Stage ${n}: review addressed.`);
+    log(`${tag}: review found ${findingCount} finding(s).`);
+    // Serial so concurrent fix threads don't edit/commit over each other.
+    let i = 0;
+    for (const { instruction, findings } of results) {
+      for (const finding of findings) {
+        i++;
+        if (
+          !(await implementUntilComplete(
+            buildAddressReviewPrompt(instruction, finding, stage, n, planLabel),
+            tag,
+            `review-fix ${i}/${findingCount}`,
+          ))
+        ) return { branch, stages: completed };
+      }
+    }
     completed.push(stage);
   }
 

@@ -15,7 +15,7 @@ import {
   buildImplementStagePrompt,
   defaultBranchName,
   detectWorktreeRoot,
-  formatFindings,
+  formatFinding,
   prepareImplementation,
   runImplementPlan,
   type Stage,
@@ -59,20 +59,15 @@ describe("defaultBranchName", () => {
   });
 });
 
-describe("formatFindings", () => {
-  it("groups findings by instruction with locations", () => {
-    const out = formatFindings([
-      {
-        instruction: "ts.instructions.md",
-        findings: [
-          { file: "a.ts", line: 3, severity: "warning", comment: "fix" },
-        ],
-      },
-      { instruction: "empty.md", findings: [] },
-    ]);
-    expect(out).toContain("### ts.instructions.md");
-    expect(out).toContain("[warning] a.ts:3 — fix");
-    expect(out).not.toContain("empty.md");
+describe("formatFinding", () => {
+  it("includes instruction, severity, and location", () => {
+    const out = formatFinding("ts.instructions.md", {
+      file: "a.ts",
+      line: 3,
+      severity: "warning",
+      comment: "fix",
+    });
+    expect(out).toBe("(ts.instructions.md) [warning] a.ts:3 — fix");
   });
 });
 
@@ -88,7 +83,8 @@ describe("prompt builders", () => {
 
   it("address prompt embeds findings", () => {
     const p = buildAddressReviewPrompt(
-      [{ instruction: "ts", findings: [{ file: "a.ts", comment: "nit" }] }],
+      "ts",
+      { file: "a.ts", comment: "nit" },
       stage,
       2,
       "PLAN.md",
@@ -186,7 +182,7 @@ describe("runImplementPlan (temp git repo)", () => {
       }) as never,
     });
     expect(prompts).toHaveLength(1);
-    expect(logs).toContain("Stage 1: blocked. See PLAN.md for details.");
+    expect(logs).toContain("Round 1: implementation thread blocked; stopping. See PLAN.md for details.");
     expect(logs.some((message) => /Reviewing|review clean|All .*complete/.test(message))).toBe(false);
     expect(readFileSync(path.join(repo, "partial.ts"), "utf8")).toBe("// unfinished\n");
   });
