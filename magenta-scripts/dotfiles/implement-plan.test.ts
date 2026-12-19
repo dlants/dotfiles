@@ -44,7 +44,7 @@ function setupWorktreeRoot(withScript: boolean): {
         "#!/usr/bin/env bash",
         "set -euo pipefail",
         'ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
-        'git -C "$ROOT" worktree add -b "$1" "$ROOT/$1"',
+        'git -C "$ROOT" worktree add -b "$1" "$ROOT/$1" main',
         "",
       ].join("\n"),
     );
