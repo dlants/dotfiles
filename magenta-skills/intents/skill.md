@@ -18,13 +18,17 @@ The main problem is intent signaling: what we want, and which code it governs.
 
 Every marker has the form `intent:<kind>:<id>` and sits in a comment (any comment style: `//`, `#`, `--`, `<!-- -->`). IDs are kebab-case and unique across the repo.
 
-Five kinds. Definitions and scope are separate:
+Five kinds, plus references (below). Definitions and scope are separate:
 
 - `intent:def:<id>` … `intent:def-end:<id>`: defines the intent. The intent text is exactly the lines between the two markers. Same form in code comments and markdown.
 - `intent:begin:<id>` … `intent:end:<id>`: applies the intent to a range of a file.
 - `intent:file:<id>`: applies the intent to the whole file. Put it at the top of the file, one line per intent.
 
 Any file can be in an intent's scope, including markdown.
+
+### References
+
+`intent:<id>` (no kind) refers to an intent without defining or scoping anything. Use it whenever you mention an intent, in code comments, markdown, commit messages, PR descriptions, and replies to the user (e.g. "this keeps intent:retry-backoff intact"). Editors and greps resolve the reference to the definition and the other markers, so always write the full `intent:<id>` form instead of the bare ID or a paraphrase. A reference does not put any code in scope.
 
 ### Inline intent (local to one place)
 
@@ -76,15 +80,24 @@ def send_with_retry(request, attempt: int = 0):
 
 Here `next_delay` is governed by `retry-backoff`, the first line of `send_with_retry` by both `retry-backoff` and `request-timeouts`, and the rest of `send_with_retry` by `request-timeouts` only. Every line of the file is also governed by the two whole-file intents.
 
+## Writing a good intent
+
+- State an invariant or constraint that should hold about the code, not a description of what the code does or how many times something happens. Check the claim against how the code is actually used.
+- Explain why the invariant matters: which product behavior or downstream code relies on it. A reader should be able to judge a change against the reason, not just the rule.
+- Both the code that implements and enforces the intent, and code that relies on the constraint should be within the intent scope. A change on either side should show up as touching the intent.
+- Leave out anything self-evident from the scope: where the intent is implemented (function, query and file names), how it is enforced (a constraint, type or check inside the scope), and how the code does it. Scopes are the link to code, and restating it in the text goes stale as code moves. Name an identifier only when it is part of the constraint itself (e.g. "only `withOrgTx` mints an `OrgTx`").
+- Do name what the scope can't show: known gaps, temporary exceptions, and anything that holds only by convention.
+- If an intent governs a single place or file, define it inline there instead of in a shared markdown file.
+
 ## Finding an intent
 
 On seeing a marker, find every marker for that ID (and not other text containing it, or longer IDs that share its prefix):
 
 ```sh
-rg 'intent:(def|def-end|begin|end|file):<id>([^A-Za-z0-9_-]|$)'
+rg 'intent:((def|def-end|begin|end|file):)?<id>([^A-Za-z0-9_-]|$)'
 ```
 
-The `intent:def:<id>` line is the definition, and its text runs to `intent:def-end:<id>`. The `begin`/`end`/`file` lines are its scope. To jump straight to the definition, use `rg 'intent:def:<id>([^A-Za-z0-9_-]|$)'`. `rg 'intent:def:'` lists all definitions.
+The `intent:def:<id>` line is the definition, and its text runs to `intent:def-end:<id>`. The `begin`/`end`/`file` lines are its scope, and bare `intent:<id>` lines are references. To jump straight to the definition, use `rg 'intent:def:<id>([^A-Za-z0-9_-]|$)'`. `rg 'intent:def:'` lists all definitions.
 
 ## When writing code
 

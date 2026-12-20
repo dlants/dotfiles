@@ -76,6 +76,7 @@ end, { desc = "All files in git root (including gitignored)", silent = true })
 vim.keymap.set("n", "<leader>f", function() require("needle").files() end, { desc = "Find files (needle)", silent = true })
 vim.keymap.set("n", "<leader>h", function() require("needle").help() end, { desc = "Help tags (needle)", silent = true })
 vim.keymap.set("n", "<leader>b", function() require("needle").buffers() end, { desc = "Buffers (needle)", silent = true })
+vim.keymap.set("n", "<leader>i", function() require("config.intents").pick() end, { desc = "Intents", silent = true })
 vim.keymap.set("n", "<leader>p", function()
   require("needle").files({ cwd = vim.fn.expand("~/src/benchling") })
 end, { desc = "Find files in benchling (needle)", silent = true })
@@ -278,16 +279,21 @@ vim.diagnostic.config({
 local capabilities = require("blink.cmp").get_lsp_capabilities()
 capabilities.textDocument.completion.completionItem.snippetSupport = true
 
+local intents = require("config.intents")
+-- Global fallbacks for buffers without an LSP (e.g. markdown); LSP buffers override these in on_attach.
+vim.keymap.set("n", "gd", intents.wrap(intents.definition, function() vim.cmd("normal! gd") end))
+vim.keymap.set("n", "gr", intents.wrap(intents.references, function() vim.cmd("normal! gr") end))
+
 local on_attach = function(_, bufnr)
   local function buf_set_keymap(mode, lhs, rhs)
     vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, noremap = true, silent = true })
   end
 
   buf_set_keymap("n", "<leader>k", vim.lsp.buf.hover)
-  buf_set_keymap("n", "gd", vim.lsp.buf.definition)
+  buf_set_keymap("n", "gd", intents.wrap(intents.definition, vim.lsp.buf.definition))
   buf_set_keymap("n", "gD", vim.lsp.buf.type_definition)
   buf_set_keymap("n", "gi", vim.lsp.buf.implementation)
-  buf_set_keymap("n", "gr", vim.lsp.buf.references)
+  buf_set_keymap("n", "gr", intents.wrap(intents.references, vim.lsp.buf.references))
   buf_set_keymap("n", "<leader>r", vim.lsp.buf.rename)
   buf_set_keymap("n", "<leader>x", vim.lsp.buf.code_action)
   -- Biome only offers source.* actions when the requested range overlaps the
@@ -551,10 +557,10 @@ vim.api.nvim_create_autocmd("FileType", {
       on_attach = function(_, bufnr)
         local opts = { buffer = bufnr, noremap = true, silent = true }
         vim.keymap.set("n", "<leader>k", vim.lsp.buf.hover, opts)
-        vim.keymap.set("n", "gd", vim.lsp.buf.definition, opts)
+        vim.keymap.set("n", "gd", intents.wrap(intents.definition, vim.lsp.buf.definition), opts)
         vim.keymap.set("n", "gD", vim.lsp.buf.type_definition, opts)
         vim.keymap.set("n", "gi", vim.lsp.buf.implementation)
-        vim.keymap.set("n", "gr", vim.lsp.buf.references, opts)
+        vim.keymap.set("n", "gr", intents.wrap(intents.references, vim.lsp.buf.references), opts)
         vim.keymap.set("n", "<leader>r", vim.lsp.buf.rename, opts)
         vim.keymap.set("n", "<leader>x", vim.lsp.buf.code_action, opts)
         vim.keymap.set("n", "<leader>d", vim.diagnostic.setqflist)
