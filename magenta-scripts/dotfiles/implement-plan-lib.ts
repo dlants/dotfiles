@@ -31,6 +31,8 @@ export type ImplementPlanParams = {
    * develops in-place against the current branch in `repo`.
    */
   newBranch?: boolean;
+  /** Extra user instructions for the navigator (e.g. only implement part of the plan). */
+  instructions?: string;
 };
 
 export type Stage = {
@@ -71,6 +73,11 @@ export const IMPLEMENT_PLAN_PARAM_SCHEMA = {
       type: "boolean",
       description:
         "Create a new branch/worktree for the implementation. Defaults to developing in-place against the current branch.",
+    },
+    instructions: {
+      type: "string",
+      description:
+        "Additional instructions for the navigator thread that picks stages, e.g. to only implement part of the plan.",
     },
   },
   required: ["plan", "repo"],
@@ -260,6 +267,7 @@ export function buildNavigatorPrompt(
   planPath: string,
   planBody: string,
   completed: Stage[],
+  instructions?: string,
 ): string {
   const done = completed.length
     ? completed.map((s) => `- ${stageLabel(s)}`).join("\n")
@@ -273,6 +281,14 @@ export function buildNavigatorPrompt(
     "",
     `Plan file: ${planPath}`,
     "",
+    ...(instructions?.trim()
+      ? [
+          "Additional instructions from the user (these take precedence over the",
+          "plan when deciding which stage is next or whether you are done):",
+          instructions.trim(),
+          "",
+        ]
+      : []),
     "Stages completed so far in this run:",
     done,
     "",
@@ -438,7 +454,12 @@ export async function runImplementPlan({
     const tag = `Round ${n}`;
     log(`${tag}: asking navigator for the next stage.`);
     const next = await thread<NavigatorResult>(
-      buildNavigatorPrompt(planLabel, readFileSync(planAbs, "utf8"), completed),
+      buildNavigatorPrompt(
+        planLabel,
+        readFileSync(planAbs, "utf8"),
+        completed,
+        params.instructions,
+      ),
       NAVIGATOR_YIELD_SCHEMA,
       { cwd: repo },
     );
