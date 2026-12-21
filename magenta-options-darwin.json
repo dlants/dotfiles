@@ -5,9 +5,9 @@
   ],
   "profiles": [
     {
-      "name": "opus-5.5(max)",
+      "name": "opus-5.6(max)",
       "provider": "anthropic",
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "thinkingModel": "claude-fable-5-1",
       "authType": "max",
       "thinking": { "enabled": true, "effort": "low" }
@@ -42,14 +42,14 @@
       "name": "sonnet-5(max)",
       "provider": "anthropic",
       "model": "claude-sonnet-5",
-      "thinkingModel": "claude-opus-5-5",
+      "thinkingModel": "claude-opus-5-6",
       "authType": "max",
       "thinking": { "enabled": true, "effort": "medium" }
     },
     {
-      "name": "opus-5.5(bedrock)",
+      "name": "opus-5.6(bedrock)",
       "provider": "bedrock",
-      "model": "us.anthropic.claude-opus-5-5",
+      "model": "us.anthropic.claude-opus-5-6",
       "fastModel": "us.anthropic.claude-haiku-5-5",
       "env": { "AWS_PROFILE": "dev.ai-inference", "AWS_REGION": "us-west-2" },
       "tokenRefreshCommand": "aws sso login --profile dev.ai-inference",
