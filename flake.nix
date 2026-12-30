@@ -12,9 +12,10 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    rex.url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
   };
 
-  outputs = { nixpkgs, home-manager, nixpkgs-starship, ... }:
+  outputs = { nixpkgs, home-manager, nixpkgs-starship, rex, ... }:
     let
       mkHomeConfig = { system, username, homeDirectory, dotfilesDir, extraModules ? [] }:
         home-manager.lib.homeManagerConfiguration {
@@ -22,6 +23,7 @@
           extraSpecialArgs = {
             inherit dotfilesDir;
             starshipPkg = nixpkgs-starship.legacyPackages.${system}.starship;
+            rexPkg = rex.packages.${system}.rex;
           };
           modules = [
             ./nix/common.nix

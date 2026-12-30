@@ -1,5 +1,5 @@
 # Linux devcontainer-specific configuration
-{ config, pkgs, lib, dotfilesDir, ... }:
+{ config, pkgs, lib, dotfilesDir, rexPkg, ... }:
 
 {
   home.packages = with pkgs; [
@@ -13,6 +13,12 @@
     tmux
     # Note: nodejs omitted - devcontainers typically provide their own version
   ];
+  # Rex server, reached from the laptop with `rex -S ssh://...`, which starts it
+  # on demand (the container has no systemd, so the rex home-manager service
+  # can't be used). Rex always looks in ~/.local/bin over ssh, whereas
+  # ~/.nix-profile/bin may not be on PATH for non-interactive ssh commands.
+  home.file.".local/bin/rex".source = "${rexPkg}/bin/rex";
+
   # Tmux config symlink
   home.file.".tmux.conf".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/tmux.conf";
   # Tmux helper scripts
