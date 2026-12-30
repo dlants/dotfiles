@@ -208,9 +208,15 @@ export async function poll(key: string): Promise<PollResult<RepoSnapshot>> {
   };
 }
 
+const MAX_FILES_PER_GROUP = 20;
+
 function fileLines(label: string, files: string[]): string[] {
   if (files.length === 0) return [];
-  return [`${label} (${files.length}):`, ...files.map((f) => `  ${f}`)];
+  const shown = files.slice(0, MAX_FILES_PER_GROUP).map((f) => `  ${f}`);
+  if (files.length > MAX_FILES_PER_GROUP) {
+    shown.push(`  ... (${files.length - MAX_FILES_PER_GROUP} more)`);
+  }
+  return [`${label} (${files.length}):`, ...shown];
 }
 
 export function render(s: RepoSnapshot): string {
