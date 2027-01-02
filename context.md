@@ -106,7 +106,7 @@ fish is the login and interactive shell (`nix/common.nix`, `programs.fish`); the
 
 ### Architecture
 
-Two separate tmux instances run in parallel, each in its own ghostty window:
+Two separate tmux instances run in parallel, each in its own Rex window:
 
 1. **Local tmux** on the host machine (macOS): runs `ta` directly to manage local sessions
 2. **Remote tmux** inside the dev container: SSH into dev, then run `ta` there (the container has its own copy of these dotfiles)

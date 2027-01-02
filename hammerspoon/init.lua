@@ -294,278 +294,6 @@ local function fuzzyScoreFields(text, subText, query, aliases)
   return nil
 end
 
--- Track tab focus times for sorting
-local tabFocusTimes = {}
-
-local function makeTabKey(windowId, tabIndex)
-  return string.format("%d:%d", windowId, tabIndex)
-end
-
--- Create window filter once for better performance
-local ghosttyWindowFilter = hs.window.filter.new(false):setAppFilter("Ghostty")
-
--- Chooser-based Ghostty tab switcher
-local allGhosttyTabs = {}
-
-local ghosttyChooser = hs.chooser.new(function(choice)
-  if not choice then return end
-  local tabKey = makeTabKey(choice.windowId, choice.tabIndex)
-  tabFocusTimes[tabKey] = os.time()
-  selectGhosttyTab(choice.windowId, choice.tabIndex)
-end)
-
-ghosttyChooser:queryChangedCallback(function(query)
-  if query == "" then
-    ghosttyChooser:choices(allGhosttyTabs)
-    return
-  end
-
-  local scored = {}
-  for _, choice in ipairs(allGhosttyTabs) do
-    local s = fuzzyScoreFields(choice.text, choice.subText, query)
-    if s then
-      table.insert(scored, { choice = choice, score = s })
-    end
-  end
-  table.sort(scored, function(a, b)
-    if a.score ~= b.score then return a.score > b.score end
-    return (a.choice.focusTime or 0) > (b.choice.focusTime or 0)
-  end)
-
-  local filtered = {}
-  for _, item in ipairs(scored) do
-    table.insert(filtered, item.choice)
-  end
-  ghosttyChooser:choices(filtered)
-end)
-
-function showGhosttyChooser()
-  local now = os.time()
-
-  -- Get Ghostty app
-  local ghostty = hs.application.find("Ghostty")
-  if not ghostty then
-    hs.alert.show("Ghostty not running")
-    return
-  end
-
-  -- Get all Ghostty windows (including minimized)
-  local allGhosttyWindows = ghostty:allWindows()
-
-  -- Create a map of window IDs to their focus order
-  local focusOrder = {}
-  for i, window in ipairs(hs.window.orderedWindows()) do
-    focusOrder[window:id()] = i
-  end
-
-  -- Sort Ghostty windows by focus order (minimized windows will have no order, so put them last)
-  table.sort(allGhosttyWindows, function(a, b)
-    local orderA = focusOrder[a:id()] or math.huge
-    local orderB = focusOrder[b:id()] or math.huge
-    return orderA < orderB
-  end)
-
-  local sortedWindows = allGhosttyWindows
-
-  if #sortedWindows == 0 then
-    hs.alert.show("No Ghostty windows found")
-    return
-  end
-
-  allGhosttyTabs = {}
-
-  -- First pass: collect all windows and their tabs
-  local windowsToShow = {}     -- Array of {windowId, tabs=[...]}
-  local childWindowTitles = {} -- Set of window titles that are children/tabs
-  local parentWindows = {}     -- Set of window IDs that have tab groups
-
-  -- Iterate through windows in focus order
-  for _, window in ipairs(sortedWindows) do
-    local windowId = window:id()
-    local windowTitle = window:title()
-
-    -- Get tabs for this window
-    local success, windowTabs = pcall(function()
-      local tabs = {}
-      local axWindow = hs.axuielement.windowElement(window)
-
-      if axWindow then
-        local children = axWindow:attributeValue("AXChildren")
-        local foundTabGroup = false
-
-        if children then
-          for _, child in ipairs(children) do
-            if child:attributeValue("AXRole") == "AXTabGroup" then
-              foundTabGroup = true
-              local axTabs = child:attributeValue("AXChildren")
-
-              if axTabs then
-                parentWindows[windowId] = true
-
-                for j, tab in ipairs(axTabs) do
-                  local tabTitle = tab:attributeValue("AXTitle")
-                  local tabSelected = tab:attributeValue("AXSelected")
-
-                  if tabTitle then
-                    -- Mark this tab title as a child so we can filter out matching windows
-                    childWindowTitles[tabTitle] = true
-                    local tabKey = makeTabKey(windowId, j)
-                    local focusTime = tabFocusTimes[tabKey] or 0
-
-                    -- Currently selected tabs get a recent time boost
-                    if tabSelected then
-                      tabFocusTimes[tabKey] = now
-                      focusTime = now
-                    end
-
-                    table.insert(tabs, {
-                      text = tabTitle,
-                      subText = string.format("Window: %s | Tab %d", windowTitle, j),
-                      windowId = windowId,
-                      tabIndex = j,
-                      focusTime = focusTime,
-                    })
-                  end
-                end
-              end
-              break
-            end
-          end
-        end
-
-        -- If no tab group found, treat the window as a single tab
-        if not foundTabGroup then
-          local tabKey = makeTabKey(windowId, 1)
-          tabFocusTimes[tabKey] = now
-
-          table.insert(tabs, {
-            text = windowTitle,
-            subText = string.format("Window: %s | Tab 1", windowTitle),
-            windowId = windowId,
-            tabIndex = 1,
-            focusTime = now,
-          })
-        end
-      end
-
-      return tabs
-    end)
-
-    -- Store window info for second pass
-    if success and windowTabs and #windowTabs > 0 then
-      -- Sort tabs within this window by focus time
-      table.sort(windowTabs, function(a, b)
-        return a.focusTime > b.focusTime
-      end)
-
-      table.insert(windowsToShow, {
-        windowId = windowId,
-        windowTitle = windowTitle,
-        tabs = windowTabs,
-      })
-    end
-  end
-
-  -- Second pass: filter out child windows and build final list
-  for _, windowInfo in ipairs(windowsToShow) do
-    -- Skip if this window is a parent (has tab group) but all its tabs are also individual windows
-    -- OR if this window's title matches a child tab title
-    local isParent = parentWindows[windowInfo.windowId]
-    local titleIsChild = false
-
-    -- Check if any tab in this window has a title that's marked as a child
-    for _, tab in ipairs(windowInfo.tabs) do
-      if childWindowTitles[tab.text] then
-        titleIsChild = true
-        break
-      end
-    end
-
-    if isParent then
-      -- This is a parent window with tab group - include it
-      for _, tab in ipairs(windowInfo.tabs) do
-        table.insert(allGhosttyTabs, tab)
-      end
-    elseif not titleIsChild then
-      -- This is a standalone window that isn't a child tab - include it
-      for _, tab in ipairs(windowInfo.tabs) do
-        table.insert(allGhosttyTabs, tab)
-      end
-    end
-  end
-
-  if #allGhosttyTabs == 0 then
-    hs.alert.show("No Ghostty tabs found")
-    return
-  end
-
-  ghosttyChooser:choices(allGhosttyTabs)
-  ghosttyChooser:show()
-end
-
--- Select a specific Ghostty tab
-function selectGhosttyTab(windowId, tabIndex)
-  local ghostty = hs.application.find("Ghostty")
-  if not ghostty then
-    return false
-  end
-
-  -- Find the window by ID
-  local targetWindow = nil
-  for _, window in ipairs(ghostty:allWindows()) do
-    if window:id() == windowId then
-      targetWindow = window
-      break
-    end
-  end
-
-  if not targetWindow then
-    return false
-  end
-
-  -- Focus the window first
-  targetWindow:focus()
-
-  -- Find and click the tab (if there's a tab group)
-  local success, result = pcall(function()
-    local axWindow = hs.axuielement.windowElement(targetWindow)
-    if axWindow then
-      local children = axWindow:attributeValue("AXChildren")
-      local foundTabGroup = false
-
-      if children then
-        for _, child in ipairs(children) do
-          local role = child:attributeValue("AXRole")
-          if role == "AXTabGroup" then
-            foundTabGroup = true
-            local tabs = child:attributeValue("AXChildren")
-            if tabs and tabs[tabIndex] then
-              -- Click the tab
-              tabs[tabIndex]:performAction("AXPress")
-              return true
-            end
-            break
-          end
-        end
-      end
-
-      -- If no tab group found, this is a single-tab window
-      -- Just focusing the window is sufficient
-      if not foundTabGroup then
-        return true
-      end
-    end
-    return false
-  end)
-
-  if success and result then
-    return true
-  else
-    return false
-  end
-end
-
-
 -- Sony WH-1000XM4 audio mode toggle. Music mode keeps the headphones in A2DP
 -- (high-quality output, Mac mic for input); headset mode claims the Sony as
 -- input, forcing the device into HFP. Requires Zoom mic/speaker set to "Same
@@ -753,30 +481,6 @@ local function userSpacesOnPrimary()
   return result
 end
 
-local function handleGhosttyOnDesktop(index)
-  local spaces = userSpacesOnPrimary()
-  local target = spaces[index]
-  local ghostty = hs.application.find("Ghostty")
-
-  if target and ghostty then
-    for _, win in ipairs(ghostty:allWindows()) do
-      for _, sp in ipairs(hs.spaces.windowSpaces(win) or {}) do
-        if sp == target then
-          hs.spaces.gotoSpace(target)
-          if win:isMinimized() then win:unminimize() end
-          win:focus()
-          return
-        end
-      end
-    end
-  end
-
-  if target then hs.spaces.gotoSpace(target) end
-  hs.timer.doAfter(target and 0.3 or 0, function()
-    hs.application.launchOrFocus("Ghostty")
-  end)
-end
-
 -- hs.spaces.moveWindowToSpace is broken on macOS 15+, so we drag the window
 -- by its titlebar and switch desktops with the cmd+<n> shortcut, which
 -- carries the in-flight drag along. This requires "Mission Control > Switch
@@ -829,11 +533,15 @@ end
 -- logical monitor. Layouts always target the second desktop.
 local LAYOUT_DESKTOP = 2
 
-local LAYOUT_APP_NAMES = {
-  zoom = "zoom.us",
-  slack = "Slack",
-  chrome = "Google Chrome",
-  term = "Ghostty",
+-- Bundle IDs rather than names: hs.application.find("Rex") also matches the
+-- Dock's "Dock Extra (Rex.app)" helper process.
+local REX_BUNDLE_ID = "com.superlogical.rex"
+
+local LAYOUT_APP_BUNDLE_IDS = {
+  zoom = "us.zoom.xos",
+  slack = "com.tinyspeck.slackmacgap",
+  chrome = "com.google.Chrome",
+  term = REX_BUNDLE_ID,
 }
 
 local LAYOUTS = {
@@ -917,8 +625,8 @@ local function layoutTargetSpace()
   return spaces[LAYOUT_DESKTOP]
 end
 
-local function appStandardWindow(name)
-  local app = hs.application.find(name)
+local function appStandardWindow(bundleID)
+  local app = hs.application.find(bundleID)
   if not app then return nil end
   local win = app:mainWindow()
   if win and win:isStandard() then return win end
@@ -928,8 +636,8 @@ local function appStandardWindow(name)
   return nil
 end
 
-local function appWindowOnSpace(name, target)
-  local app = hs.application.find(name)
+local function appWindowOnSpace(bundleID, target)
+  local app = hs.application.find(bundleID)
   if not app or not target then return nil end
   for _, w in ipairs(app:allWindows()) do
     if w:isStandard() then
@@ -941,15 +649,15 @@ local function appWindowOnSpace(name, target)
   return nil
 end
 
-local function newGhosttyWindow()
-  local ghostty = hs.application.find("Ghostty")
-  if not ghostty then
-    hs.application.launchOrFocus("Ghostty")
+local function newRexWindow()
+  local rex = hs.application.find(REX_BUNDLE_ID)
+  if not rex then
+    hs.application.launchOrFocusByBundleID(REX_BUNDLE_ID)
     return
   end
-  ghostty:activate()
-  if not ghostty:selectMenuItem({ "File", "New Window" }) then
-    hs.eventtap.keyStroke({ "cmd" }, "n", 0, ghostty)
+  rex:activate()
+  if not rex:selectMenuItem({ "File", "New Window" }) then
+    hs.eventtap.keyStroke({ "cmd", "shift" }, "n", 0, rex)
   end
 end
 
@@ -971,9 +679,9 @@ local function applyLayout(placements)
   end
 
   for _, p in ipairs(placements) do
-    local name = LAYOUT_APP_NAMES[p.app]
-    if not hs.application.find(name) then
-      hs.application.launchOrFocus(name)
+    local bundleID = LAYOUT_APP_BUNDLE_IDS[p.app]
+    if not hs.application.find(bundleID) then
+      hs.application.launchOrFocusByBundleID(bundleID)
     end
   end
 
@@ -982,35 +690,35 @@ local function applyLayout(placements)
     idx = idx + 1
     if idx > #placements then return end
     local p = placements[idx]
-    local name = LAYOUT_APP_NAMES[p.app]
+    local bundleID = LAYOUT_APP_BUNDLE_IDS[p.app]
     local frame = regionFrame(p.region)
 
-    -- For the terminal, always prefer a Ghostty window already on the target
+    -- For the terminal, always prefer a Rex window already on the target
     -- desktop. If none exists, spawn a fresh window and drag it over rather
     -- than yanking an existing one off another desktop.
     if p.app == "term" then
-      local onTarget = appWindowOnSpace(name, target)
+      local onTarget = appWindowOnSpace(bundleID, target)
       if onTarget then
         if frame then onTarget:setFrame(frame) end
         placeNext()
         return
       end
-      -- Snapshot existing Ghostty windows so we can pick out the new one
+      -- Snapshot existing Rex windows so we can pick out the new one
       -- regardless of which desktop activation left focus on.
       local before = {}
-      local ghosttyApp = hs.application.find(name)
-      if ghosttyApp then
-        for _, w in ipairs(ghosttyApp:allWindows()) do before[w:id()] = true end
+      local rexApp = hs.application.find(bundleID)
+      if rexApp then
+        for _, w in ipairs(rexApp:allWindows()) do before[w:id()] = true end
       end
-      newGhosttyWindow()
+      newRexWindow()
       local attempts = 0
       local function placeNew()
         attempts = attempts + 1
-        local win = appWindowOnSpace(name, target)
+        local win = appWindowOnSpace(bundleID, target)
         if not win then
-          local g = hs.application.find(name)
-          if g then
-            for _, w in ipairs(g:allWindows()) do
+          local rex = hs.application.find(bundleID)
+          if rex then
+            for _, w in ipairs(rex:allWindows()) do
               if w:isStandard() and not before[w:id()] then win = w break end
             end
           end
@@ -1040,7 +748,7 @@ local function applyLayout(placements)
     local attempts = 0
     local function tryPlace()
       attempts = attempts + 1
-      local win = appWindowOnSpace(name, target) or appStandardWindow(name)
+      local win = appWindowOnSpace(bundleID, target) or appStandardWindow(bundleID)
       if not win then
         if attempts < 24 then
           hs.timer.doAfter(0.25, tryPlace)
@@ -1150,16 +858,6 @@ local commandPaletteItems = {
     text = "headsetmode",
     subText = "Sony WH-1000XM4 → HFP (headset mic)",
     handler = headsetMode,
-  },
-  {
-    text = "ghostty1",
-    subText = "Ghostty on Desktop 1",
-    handler = function() handleGhosttyOnDesktop(1) end,
-  },
-  {
-    text = "ghostty2",
-    subText = "Ghostty on Desktop 2",
-    handler = function() handleGhosttyOnDesktop(2) end,
   },
   {
     text = "slack",
@@ -1469,9 +1167,6 @@ end)
 local function visibleChooser()
   if commandPaletteChooser and commandPaletteChooser:isVisible() then
     return commandPaletteChooser
-  end
-  if ghosttyChooser and ghosttyChooser:isVisible() then
-    return ghosttyChooser
   end
   return nil
 end
