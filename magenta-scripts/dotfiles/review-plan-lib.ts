@@ -188,7 +188,7 @@ export async function runReviewPlan({
       const { findings } = await thread<{ findings: PlanFinding[] }>(
         buildReviewPrompt(prefix, perspective),
         PLAN_FINDINGS_YIELD_SCHEMA,
-        { cwd: repo },
+        { projectDir: repo },
       );
       log(`${perspective.name}: ${findings.length} finding(s).`);
       return { perspective: perspective.name, findings };
@@ -204,7 +204,7 @@ export async function runReviewPlan({
   const { summary } = await thread<{ summary: string }>(
     buildAddressPrompt(planLabel, results),
     ADDRESS_YIELD_SCHEMA,
-    { cwd: repo, contextFiles: [planAbs] },
+    { projectDir: repo, contextFiles: [planAbs] },
   );
   log(summary);
   return { results, summary };

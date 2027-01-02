@@ -43,14 +43,22 @@ export type Stage = {
 };
 
 
+/** What may be written under a stage's Implementation Notes. */
+export const PLAN_NOTES_RULES = [
+  "The user reads the Implementation Notes to find what needs their attention, so keep them short:",
+  "- Note only deviations from the plan or an intent and why, unresolved problems, and questions the user has to decide.",
+  "- Leave out anything the diff, the plan or the intents already show: what was built, choices about details the plan left open, tests that passed, and checks that found nothing.",
+  "- Put anything a later stage must do differently in that stage's own section, not in the notes.",
+  "- One or two sentences per note. If there is nothing to report, leave the section out.",
+].join("\n");
+
 /** Recurring reminder injected into implement/address threads. */
-export const PLAN_MAINTENANCE_REMINDER =
-  "You are implementing a plan stage by stage. The plan file is the only channel " +
-  "for reporting status: your yield carries no free text. Keep the plan updated as " +
-  "you work: mark the stage's status (Done / In progress / Blocked), check off " +
-  "completed items, record decisions and deviations, and for unfinished work write " +
-  "concrete next steps or the blocker so the next agent (or the user) can pick up " +
-  "from the plan alone. Restructure later stages if the work shows the plan should change.";
+export const PLAN_MAINTENANCE_REMINDER = [
+  "You are implementing a plan stage by stage. The plan file is the only channel for reporting status: your yield carries no free text. Keep the stage's status current.",
+  "While work is unfinished, record concrete next steps or the blocker so the next agent can pick up from the plan alone. Delete those once they are resolved.",
+  "Restructure later stages if the work shows the plan should change.",
+  PLAN_NOTES_RULES,
+].join("\n");
 
 export const IMPLEMENT_PLAN_PARAM_SCHEMA = {
   type: "object",
@@ -128,7 +136,9 @@ export const STAGE_DONE_YIELD_SCHEMA = {
 } as const;
 
 const STAGE_YIELD_INSTRUCTIONS = [
-  "Before yielding, record the stage's status, progress, decisions, and any next steps or blockers in the plan file. The yield carries only a status; anything you want the next agent or the user to know must be in the plan.",
+  "The yield carries only a status, so anything the next agent or the user needs to know must be in the plan. If the stage is unfinished, that includes next steps or the blocker.",
+  PLAN_NOTES_RULES,
+  "",
   'When complete and committed, yield_to_parent with { status: "complete" }.',
   'If unfinished but another implementation thread can continue from the plan notes, yield with { status: "incomplete-proceed" }.',
   'If blocked and unable to proceed, yield with { status: "incomplete-blocked" }.',
@@ -303,6 +313,12 @@ export function buildNavigatorPrompt(
   ].join("\n");
 }
 
+const VERIFY_INSTRUCTIONS = [
+  "- Before you are done, run the project's tests, typecheck, and lint, and fix any",
+  "  failures you introduced. Follow the repo's own rules on which tests to run; if",
+  "  it has none, run the full suite.",
+];
+
 export function buildImplementStagePrompt(
   stage: Stage,
   index: number,
@@ -322,14 +338,9 @@ export function buildImplementStagePrompt(
     "  reasonable decisions and proceed.",
     "- Implement ONLY this stage. Do not begin work that belongs to later stages.",
     "- Work until this stage is fully complete, including tests where appropriate.",
-    "- Before you are done, make sure the ENTIRE project is green: ALL tests,",
-    "  typechecks, and lints must pass (not just the ones for files you touched).",
-    "  Run the project's full test, typecheck, and lint commands and fix any",
-    "  failures you introduced.",
-    `- Record status, progress, and decisions directly in the plan file`,
-    `  (${planPath}): mark this stage's status, check off completed items, and`,
-    "  record decisions/deviations so the plan stays an accurate reflection of the work.",
-    "- Only once all tests, typechecks, and lints pass, commit your changes with",
+    ...VERIFY_INSTRUCTIONS,
+    `- Mark this stage's status in the plan file (${planPath}).`,
+    "- Only once those checks pass, commit your changes with",
     `  a descriptive message (e.g. \"Stage ${stage.id ?? index}: ${stage.title}\").`,
     "",
     STAGE_YIELD_INSTRUCTIONS,
@@ -357,17 +368,19 @@ export function buildAddressReviewPrompt(
     "",
     "Instructions:",
     "- Work autonomously and unsupervised: do not ask for confirmation.",
-    "- Make the code changes needed to resolve this finding.",
-    `- Document any resulting changes or decisions in the plan file (${planPath}).`,
-    "- Before you are done, make sure the ENTIRE project is green: ALL tests,",
-    "  typechecks, and lints must pass. Run the project's full test, typecheck,",
-    "  and lint commands and fix any failures.",
-    "- Only once all tests, typechecks, and lints pass, commit your changes with",
-    "  a descriptive message.",
+    "- If nothing needs to change, yield complete right away. Don't edit the plan or",
+    "  commit just to record that you checked.",
+    "- Otherwise make the code changes needed to resolve this finding. The commit",
+    `  message describes the fix; add to the plan file (${planPath}) only what the`,
+    "  notes rules below call for.",
+    ...VERIFY_INSTRUCTIONS,
+    "- Only once those checks pass, commit your changes with a descriptive message.",
     "",
     STAGE_YIELD_INSTRUCTIONS,
   ].join("\n");
 }
+
+const AUTO_COMPACT_THRESHOLD = 225_000;
 
 async function currentHead(repo: string): Promise<string> {
   return (await git(repo, "rev-parse", "HEAD")).trim();
@@ -383,13 +396,19 @@ async function currentHead(repo: string): Promise<string> {
  */
 export async function runImplementPlan({
   params,
-  thread,
+  thread: spawnThread,
   log,
 }: {
   params: ImplementPlanParams;
   thread: ThreadFn;
   log: LogFn;
 }): Promise<{ branch: string; stages: Stage[] }> {
+  // Wrapped rather than set per call so the review threads get it too.
+  const thread: ThreadFn = (prompt, yieldSchema, options) =>
+    spawnThread(prompt, yieldSchema, {
+      autoCompactThreshold: AUTO_COMPACT_THRESHOLD,
+      ...options,
+    });
   const planCandidates = path.isAbsolute(params.plan)
     ? [params.plan, path.join(params.repo, params.plan.replace(/^\/+/, ""))]
     : [path.join(params.repo, params.plan), params.plan];
@@ -426,7 +445,7 @@ export async function runImplementPlan({
         prompt + continuation,
         STAGE_DONE_YIELD_SCHEMA,
         {
-          cwd: repo,
+          projectDir: repo,
           contextFiles: [planAbs],
           systemReminder: PLAN_MAINTENANCE_REMINDER,
         },
@@ -461,7 +480,7 @@ export async function runImplementPlan({
         params.instructions,
       ),
       NAVIGATOR_YIELD_SCHEMA,
-      { cwd: repo },
+      { projectDir: repo },
     );
     if (next.action === "done") {
       log(`${tag}: navigator reports the plan is fully implemented.`);

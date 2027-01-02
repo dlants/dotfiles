@@ -421,7 +421,7 @@ export async function runReview({
       const { findings } = await thread<{ findings: Finding[] }>(
         buildReviewPrompt(instruction, params),
         FINDINGS_YIELD_SCHEMA,
-        { cwd: repo },
+        { projectDir: repo },
       );
       log(`${instruction.name}: ${findings.length} finding(s).`);
       return { instruction: instruction.name, findings };

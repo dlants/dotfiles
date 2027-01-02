@@ -6,3 +6,4 @@ tmux-*.log
 .DS_Store
 .magenta-manifest.json
 magenta-watchers/*.sock*
+magenta-scripts/node_modules/
